@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>X-NIDS live monitor</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #0b1220;
+      color: #e5edf8;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(1120px, calc(100% - 32px)); margin: 36px auto; }
+    h1 { margin: 0; font-size: clamp(1.7rem, 3vw, 2.4rem); }
+    .subtitle { color: #a7b5ca; margin: 8px 0 24px; }
+    .card {
+      background: #121d30;
+      border: 1px solid #293a52;
+      border-radius: 14px;
+      padding: 20px;
+      margin: 18px 0;
+    }
+    .notice { border-left: 4px solid #38bdf8; color: #c4d2e4; line-height: 1.55; }
+    .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+    label { display: grid; gap: 8px; color: #b7c5d8; min-width: min(440px, 100%); }
+    select, button { font: inherit; border-radius: 8px; padding: 10px 14px; }
+    select { color: #e5edf8; background: #0b1220; border: 1px solid #52647e; }
+    button { border: 0; cursor: pointer; font-weight: 650; }
+    button:disabled { opacity: .5; cursor: wait; }
+    #start { color: #04221a; background: #4ade80; }
+    #stop { color: white; background: #ef4444; }
+    .status { color: #b7c5d8; min-height: 1.5em; }
+    .status[data-running="true"] { color: #4ade80; }
+    .status[data-error="true"] { color: #fca5a5; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    .stat { background: #0b1220; padding: 14px; border-radius: 9px; }
+    .stat span { display: block; color: #93a6bf; font-size: .86rem; }
+    .stat strong { display: block; margin-top: 5px; font-size: 1.35rem; }
+    .table-wrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; min-width: 720px; }
+    th, td { padding: 11px 10px; text-align: left; border-bottom: 1px solid #293a52; }
+    th { color: #9fb0c6; font-size: .85rem; }
+    .badge { display: inline-block; border-radius: 999px; padding: 4px 9px; font-weight: 650; }
+    .benign { color: #86efac; background: #123523; }
+    .alert { color: #fca5a5; background: #451b25; }
+    .review { color: #fde68a; background: #453514; }
+    .features { color: #a7b5ca; font-size: .84rem; }
+    .empty { color: #93a6bf; text-align: center; padding: 30px; }
+    footer { color: #8293aa; font-size: .85rem; padding: 4px 2px 20px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Explainable Network Intrusion Detection</h1>
+    <p class="subtitle">Local network flows → XGBoost model → prediction with feature explanations</p>
+
+    <section class="card notice">
+      Live monitoring captures IPv4 TCP/UDP packet headers on this computer only. It does not store or inspect packet payload contents.
+      Flow statistics are approximations of CIC-IDS2017 features; this educational demo is not a production security sensor.
+      Select your own adapter and press <strong>Start monitoring</strong> to begin capture. Stop it whenever you like.
+    </section>
+
+    <section class="card">
+      <div class="controls">
+        <label for="interface">Network adapter
+          <select id="interface" aria-label="Network adapter"></select>
+        </label>
+        <button id="start" type="button">Start monitoring</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </div>
+      <p class="status" id="status" role="status">Loading available adapters…</p>
+    </section>
+
+    <section class="card stats" aria-label="Monitor statistics">
+      <div class="stat"><span>Packets seen</span><strong id="packets">0</strong></div>
+      <div class="stat"><span>Active flows</span><strong id="active">0</strong></div>
+      <div class="stat"><span>Flows analyzed</span><strong id="scored">0</strong></div>
+      <div class="stat"><span>Flows dropped</span><strong id="dropped">0</strong></div>
+    </section>
+
+    <section class="card">
+      <h2>Recent flow predictions</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Flow</th><th>Packets</th><th>Prediction</th><th>Confidence</th><th>Top contributing features</th></tr>
+          </thead>
+          <tbody id="events"><tr><td class="empty" colspan="6">Start monitoring to analyze completed flows.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <footer>All traffic capture is initiated by you and stays on this computer. The API listens only on 127.0.0.1.</footer>
+  </main>
+  <script>
+    const adapterSelect = document.querySelector("#interface");
+    const statusLine = document.querySelector("#status");
+    const startButton = document.querySelector("#start");
+    const stopButton = document.querySelector("#stop");
+
+    function showStatus(text, error = false) {
+      statusLine.textContent = text;
+      statusLine.dataset.error = String(error);
+    }
+
+    async function request(path, options = {}) {
+      const response = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...options,
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail || `Request failed (${response.status})`);
+      return body;
+    }
+
+    async function refresh() {
+      try {
+        const [monitor, events] = await Promise.all([
+          request("/monitor/status"),
+          request("/monitor/events"),
+        ]);
+        document.querySelector("#packets").textContent = monitor.packets_captured;
+        document.querySelector("#active").textContent = monitor.active_flows;
+        document.querySelector("#scored").textContent = monitor.flows_scored;
+        document.querySelector("#dropped").textContent = monitor.dropped_flows;
+        startButton.disabled = monitor.running;
+        stopButton.disabled = !monitor.running;
+        adapterSelect.disabled = monitor.running;
+        statusLine.dataset.running = String(monitor.running);
+        if (monitor.last_error) {
+          showStatus(`Monitor warning: ${monitor.last_error}`, true);
+        } else {
+          showStatus(monitor.running
+            ? `Monitoring ${monitor.interface}; waiting for flows to complete.`
+            : "Monitoring is stopped. Choose an adapter and start when ready.");
+        }
+
+        const body = document.querySelector("#events");
+        if (!events.length) {
+          body.innerHTML = '<tr><td class="empty" colspan="6">No completed flows yet. Flows appear after a short idle period.</td></tr>';
+          return;
+        }
+        body.replaceChildren(...events.map((event) => {
+          const row = document.createElement("tr");
+          const time = new Date(event.time).toLocaleTimeString();
+          const labelClass = event.needs_review ? "review"
+            : (event.prediction.toLowerCase() === "benign" ? "benign" : "alert");
+          const features = event.top_features
+            .map((item) => `${item.feature} (${Number(item.shap_value).toFixed(2)})`)
+            .join(", ");
+          for (const [value, className] of [
+            [time, ""],
+            [`${event.protocol} ${event.source} → ${event.destination}`, ""],
+            [String(event.packets), ""],
+            [
+              event.needs_review ? "Needs review"
+                : (event.prediction.toLowerCase() === "benign"
+                  ? "Normal"
+                  : `Attack · ${event.prediction}`),
+              `badge ${labelClass}`,
+            ],
+            [`${(event.confidence * 100).toFixed(1)}%`, ""],
+            [features, "features"],
+          ]) {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            if (className) cell.className = className;
+            row.append(cell);
+          }
+          return row;
+        }));
+      } catch (error) {
+        showStatus(error.message, true);
+      }
+    }
+
+    startButton.addEventListener("click", async () => {
+      startButton.disabled = true;
+      try {
+        const result = await request("/monitor/start", {
+          method: "POST",
+          body: JSON.stringify({ interface: adapterSelect.value }),
+        });
+        showStatus(`Monitoring started on ${result.interface}.`, false);
+      } catch (error) {
+        showStatus(error.message, true);
+      } finally {
+        await refresh();
+      }
+    });
+
+    stopButton.addEventListener("click", async () => {
+      stopButton.disabled = true;
+      try {
+        await request("/monitor/stop", { method: "POST", body: "{}" });
+        showStatus("Monitoring stopped. Incomplete flows were discarded.", false);
+      } catch (error) {
+        showStatus(error.message, true);
+      } finally {
+        await refresh();
+      }
+    });
+
+    async function loadAdapters() {
+      try {
+        const adapters = await request("/monitor/interfaces");
+        adapterSelect.replaceChildren(...adapters.map((adapter) => {
+          const option = document.createElement("option");
+          option.value = adapter.id;
+          option.textContent = adapter.name;
+          option.selected = /wi-?fi/i.test(adapter.name)
+            && !/direct|virtual/i.test(adapter.name);
+          return option;
+        }));
+        if (!adapters.length) showStatus("No Npcap network adapters were found.", true);
+        else await refresh();
+      } catch (error) {
+        showStatus(error.message, true);
+      }
+    }
+
+    loadAdapters();
+    window.setInterval(refresh, 1500);
+  </script>
+</body>
+</html>

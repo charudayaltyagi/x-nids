@@ -1,0 +1,13 @@
+# Local datasets and runtime state
+data/*.csv
+alerts.db
+
+# Python and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local environment files
+.env
+.venv/
+venv/
